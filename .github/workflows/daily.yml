@@ -1,0 +1,85 @@
+name: daily-prices
+
+on:
+  schedule:
+    - cron: '30 7 * * 1-5'    # 국장: 16:30 KST (월~금)
+    - cron: '15 21 * * 1-5'   # 미장: 06:15 KST (화~토, 전날 미국 종가)
+    - cron: '0 0 * * 1-5'     # KRX 공식: 09:00 KST (키가 있을 때만, 빠진 날짜를 채움)
+  workflow_dispatch:
+    inputs:
+      market:
+        description: 'kr / us / krx / all'
+        required: true
+        default: 'all'
+        type: choice
+        options: [all, kr, us, krx]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: price-data          # 실행이 겹치면 줄을 세워 data 브랜치를 덮어쓰지 않게 함
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -q pandas pyarrow
+
+      - name: Pick markets
+        id: pick
+        run: |
+          case "${{ github.event.schedule }}" in
+            '30 7 * * 1-5')  M="kr krx" ;;
+            '15 21 * * 1-5') M="us" ;;
+            '0 0 * * 1-5')   M="krx" ;;
+            *) case "${{ inputs.market }}" in
+                 all) M="kr us krx" ;;
+                 *)   M="${{ inputs.market }}" ;;
+               esac ;;
+          esac
+          echo "markets=$M" >> "$GITHUB_OUTPUT"
+          echo "markets: $M"
+
+      - name: Get previous data
+        run: |
+          URL="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          if git ls-remote --exit-code --heads "$URL" data >/dev/null; then
+            # data 브랜치가 있는데 못 받으면 멈춤 (반쪽 데이터로 덮어쓰지 않게)
+            git clone -q --depth 1 --branch data "$URL" data
+          else
+            echo "no data branch yet - first run"; mkdir -p data
+          fi
+          rm -rf data/.git
+
+      - name: Collect
+        env:
+          KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
+        run: |
+          rc=0
+          for m in ${{ steps.pick.outputs.markets }}; do
+            echo "::group::$m"
+            python scripts/collect.py "$m" data || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
+
+      - name: Publish data branch
+        if: always()
+        run: |
+          cd data
+          [ -n "$(ls -A)" ] || { echo "nothing to publish"; exit 0; }
+          git init -q -b data
+          git config user.name "price-data bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "data $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M KST') (${{ steps.pick.outputs.markets }})"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data

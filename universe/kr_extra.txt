@@ -1,0 +1,39 @@
+# 국장 추가 심볼 (야후 표기). 한 줄에 하나, '#' 뒤는 설명. 종목을 더하려면 여기에 줄을 추가.
+# 지수·환율
+^KS11      코스피 지수
+^KQ11      코스닥 지수
+KRW=X      원/달러 환율
+# 벤치마크 ETF
+069500.KS  KODEX 200
+229200.KS  KODEX 코스닥150
+# 섹터 ETF (국장 섹터 시황판과 같은 30개)
+091160.KS  KODEX 반도체
+396500.KS  TIGER 반도체TOP10
+455850.KS  SOL AI반도체소부장
+305720.KS  KODEX 2차전지산업
+091180.KS  KODEX 자동차
+494670.KS  TIGER 조선TOP10
+449450.KS  PLUS K방산
+487240.KS  KODEX AI전력핵심설비
+434730.KS  HANARO 원자력iSelect
+266420.KS  KODEX 헬스케어
+307510.KS  TIGER 의료기기
+228790.KS  TIGER 화장품
+266410.KS  KODEX 필수소비재
+266390.KS  KODEX 경기소비재
+228810.KS  TIGER 미디어컨텐츠
+300610.KS  TIGER K게임
+157490.KS  TIGER 소프트웨어
+365000.KS  TIGER 인터넷TOP10
+315270.KS  TIGER 200커뮤니케이션서비스
+091170.KS  KODEX 은행
+102970.KS  KODEX 증권
+140700.KS  KODEX 보험
+307520.KS  TIGER 지주회사
+117700.KS  KODEX 건설
+117680.KS  KODEX 철강
+117460.KS  KODEX 에너지화학
+140710.KS  KODEX 운송
+102960.KS  KODEX 기계장비
+445290.KS  KODEX 로봇액티브
+385510.KS  KODEX 신재생에너지액티브

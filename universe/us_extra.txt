@@ -1,0 +1,72 @@
+# 미장 추가 심볼 (야후 표기). S&P 500 구성 종목은 매 실행 때 자동으로 받으므로 여기엔 그 밖의 것만.
+# 지수·금리·변동성·달러
+^GSPC      S&P 500
+^IXIC      나스닥 종합
+^VIX       VIX
+^VIX3M     VIX 3개월
+^TNX       미국채 10년물 금리
+DX-Y.NYB   달러인덱스
+# 원자재 선물
+CL=F       WTI 원유
+HG=F       구리
+GC=F       금
+SI=F       은
+# 시장 ETF
+SPY        S&P 500
+QQQ        나스닥100
+IWM        러셀2000
+DIA        다우
+RSP        S&P 500 동일가중
+SPHB       고베타
+SPLV       저변동성
+HYG        하이일드 채권
+IEF        미국채 7-10년
+TLT        미국채 20년+
+SGOV       초단기 국채
+# 섹터 ETF (SPDR 11개)
+XLB        소재
+XLC        커뮤니케이션
+XLE        에너지
+XLF        금융
+XLI        산업재
+XLK        기술
+XLP        필수소비재
+XLRE       부동산
+XLU        유틸리티
+XLV        헬스케어
+XLY        경기소비재
+# 테마·산업 ETF
+SMH        반도체
+SOXX       반도체
+IGV        소프트웨어
+CIBR       사이버보안
+SKYY       클라우드
+FDN        인터넷
+XBI        바이오(동일가중)
+IBB        바이오
+IHI        의료기기
+ITA        방산·항공
+XAR        방산·항공(동일가중)
+UFO        우주
+URA        우라늄·원전
+NLR        원전
+TAN        태양광
+ICLN       클린에너지
+GRID       전력망
+PAVE       인프라
+LIT        리튬·배터리
+COPX       구리 광산
+XME        금속·광산
+GDX        금광
+SIL        은광
+KRE        지역은행
+XHB        주택건설
+ITB        주택건설
+XRT        소매
+IYT        운송
+JETS       항공
+BOTZ       로봇·AI
+ARKK       혁신 성장
+QTUM       양자컴퓨팅
+# 보유·관심 (S&P 500 밖)
+TSM        TSMC ADR
