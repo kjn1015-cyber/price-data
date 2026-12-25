@@ -5,6 +5,7 @@ name: flows-dev
 #   probe                 print what each source answers (writes nothing)
 #   backfill 2014 2026 [fore,pens]   KRX daily stock panel, one file per year, pushed to the flows-backfill branch.
 #                         A year that is already there only gets the investor types it lacks.
+#   types 2018 2026       add every other investor type to those year files (one call per stock per two years)
 
 on:
   push:
@@ -57,6 +58,18 @@ jobs:
                 python scripts/collect_flows.py backfill bf "$y" "$y" || { echo "stopped at $y"; exit 1; }
                 git -C bf add -A
                 git -C bf commit -q -m "backfill $y ${INV_KEYS:-all}" || true
+                git -C bf push -q "$URL" flows-backfill || exit 1
+              done ;;
+            types)
+              # other investor types for year files that only hold foreign net buying: one call per stock per two years
+              git clone -q --depth 1 --branch flows-backfill "$URL" bf
+              git -C bf config user.name "price-data bot"
+              git -C bf config user.email "actions@users.noreply.github.com"
+              for ya in $(seq "$2" 2 "$3"); do
+                yb=$((ya + 1)); [ "$yb" -gt "$3" ] && yb="$3"
+                python scripts/collect_flows.py backfill_types bf "$ya" "$yb" || { echo "stopped at $ya"; exit 1; }
+                git -C bf add -A
+                git -C bf commit -q -m "investor types $ya-$yb" || true
                 git -C bf push -q "$URL" flows-backfill || exit 1
               done ;;
             *)

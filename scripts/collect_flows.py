@@ -12,6 +12,7 @@ US     - CFTC Traders in Financial Futures (weekly positioning in index futures)
 Usage:
     python scripts/collect_flows.py probe                    # print the shape of every source's answer; writes nothing
     python scripts/collect_flows.py backfill OUT_DIR Y1 Y2   # KRX daily stock panel, one file per year -> OUT_DIR/panel_YYYY.parquet
+    python scripts/collect_flows.py backfill_types OUT_DIR Y1 Y2   # add the other investor types to those files (one call per stock)
     python scripts/collect_flows.py flowkr DATA_DIR          # rolling KRX panel + market totals + industries -> DATA_DIR/flows/kr/
     python scripts/collect_flows.py flowus DATA_DIR          # COT, short interest, ETF shares -> DATA_DIR/flows/us/
 
@@ -279,6 +280,81 @@ def run_backfill(out_dir, y1, y2):
                 'made_kst': dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M')}
         json.dump(meta, open(os.path.join(out_dir, f'meta_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         print(json.dumps(meta, ensure_ascii=False), flush=True)
+
+
+def krx_stock_flows(isin, d1, d2):
+    """[12009] daily net buying (KRW) by investor type for one stock. KRX takes at most 2 years a call."""
+    try:
+        j = krx('dbms/MDC/STAT/standard/MDCSTAT02303', inqTpCd='2', trdVolVal='2', askBid='3', isuCd=isin, isuCd2=isin,
+                strtDd=d1, endDd=d2, detailView='1', money='1')
+    except RuntimeError as e:
+        a, b = pd.Timestamp(d1), pd.Timestamp(d2)
+        if 'INVALIDPERIOD' not in str(e) or (b - a).days < 60:
+            raise
+        mid = a + (b - a) / 2                                   # the range was too long for KRX: ask for each half
+        out = krx_stock_flows(isin, d1, mid.strftime('%Y%m%d'))
+        out.update(krx_stock_flows(isin, (mid + pd.Timedelta(days=1)).strftime('%Y%m%d'), d2))
+        return out
+    out = {}
+    for r in rows_of(j):
+        out[str(r.get('TRD_DD')).replace('/', '')] = [num(r.get(f'TRDVAL{i}')) for i in range(1, 12)]
+    return out
+
+
+def run_backfill_types(out_dir, y1, y2):
+    """Add the other investor types to year files that only hold foreign net buying. One call per stock covers every type
+    for up to two years, so this is cheaper than one call per day and type. Only stocks whose market cap reached
+    MIN_MCAP_TYPES (3,000억) in the window are fetched; the rest keep empty cells."""
+    min_mcap = float(os.environ.get('MIN_MCAP_TYPES', '3e11'))
+    years = [y for y in range(int(y1), int(y2) + 1) if os.path.exists(os.path.join(out_dir, f'panel_{y}.parquet'))]
+    if not years:
+        print('no year files'); return
+    metas = {y: json.load(open(os.path.join(out_dir, f'meta_{y}.json'), encoding='utf-8')) for y in years}
+    if all('types' in m for m in metas.values()):
+        print(f'{years}: types already added'); return
+    dfs = {y: pd.read_parquet(os.path.join(out_dir, f'panel_{y}.parquet')) for y in years}
+    allp = pd.concat(dfs.values(), ignore_index=True)
+    if 'isin' not in allp.columns:
+        sys.exit('year files have no isin column')
+    mx = allp.groupby('code')['mcap'].max()
+    codes = set(mx[mx >= min_mcap].index)
+    sub = allp[allp['code'].isin(codes) & allp['isin'].notna()]
+    pairs = sub.groupby(['code', 'isin'])['date'].agg(['min', 'max']).reset_index()
+    print(f'{years}: {len(codes)} stocks, {len(pairs)} calls', flush=True)
+    got, fails, t0 = {}, [], time.time()
+    for i, r in enumerate(pairs.itertuples(index=False), 1):
+        try:
+            for ymd, vals in krx_stock_flows(r.isin, r.min.strftime('%Y%m%d'), r.max.strftime('%Y%m%d')).items():
+                got[(r.code, ymd)] = vals
+        except KrxRefusing as e:
+            sys.exit(f'{years}: {e}')
+        except Exception as e:  # noqa
+            fails.append((r.code, str(e)[:160]))
+        if i % 50 == 0 or i == len(pairs):
+            print(f'  {years} {i}/{len(pairs)} stocks, calls {_stat["calls"]}, retries {_stat["retries"]}, fails {len(fails)}, {time.time() - t0:.0f}s', flush=True)
+    if len(fails) > max(5, len(pairs) // 50):
+        sys.exit(f'{years}: {len(fails)} stocks failed, nothing saved: {fails[:3]}')
+    ix = {k: i for i, k in enumerate(INV_COLS)}
+    for y, df in dfs.items():
+        key = list(zip(df['code'], df['date'].dt.strftime('%Y%m%d')))
+        rows = [got.get(k) for k in key]
+        have = sum(v is not None for v in rows)
+        nan11 = [float('nan')] * 11
+        arr = pd.DataFrame([v if v is not None else nan11 for v in rows], columns=INV_COLS, index=df.index)
+        in_codes = df['code'].isin(codes)
+        arr.loc[in_codes] = arr.loc[in_codes].fillna(0.0)          # a fetched stock with no row that day did not trade
+        chk = (arr.loc[in_codes, 'fore'] - df.loc[in_codes, 'net_fore']).abs()
+        for k in ('pens', 'trust', 'pef', 'fin', 'indi'):
+            df['net_' + k] = arr[k]
+        df['net_inst'] = arr[['fin', 'insur', 'trust', 'pef', 'bank', 'otherfin', 'pens']].sum(axis=1, min_count=7)
+        df.to_parquet(os.path.join(out_dir, f'panel_{y}.parquet'), index=False, compression='zstd')
+        m = metas[y]
+        m['types'] = {'source': 'per-stock [12009]', 'min_mcap': min_mcap, 'stocks': int(in_codes.groupby(df['code']).any().sum()),
+                      'rows_matched': int(have), 'rows_in_universe': int(in_codes.sum()), 'failed_stocks': [f[0] for f in fails],
+                      'fore_check_max_abs_diff': float(chk.max()) if len(chk) else None, 'fore_check_rows_differ': int((chk > 1).sum())}
+        m['inv'] = sorted(c[4:] for c in df.columns if c.startswith('net_'))
+        json.dump(m, open(os.path.join(out_dir, f'meta_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        print(json.dumps({'year': y, **m['types']}, ensure_ascii=False), flush=True)
 
 
 def year_pieces(d1, d2, days=360):
@@ -788,6 +864,8 @@ if __name__ == '__main__':
         run_probe()
     elif a[:1] == ['backfill'] and len(a) == 4:
         run_backfill(a[1], a[2], a[3])
+    elif a[:1] == ['backfill_types'] and len(a) == 4:
+        run_backfill_types(a[1], a[2], a[3])
     elif a[:1] == ['flowkr'] and len(a) == 2:
         run_flowkr(a[1])
     elif a[:1] == ['flowus'] and len(a) == 2:
