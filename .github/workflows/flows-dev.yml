@@ -31,6 +31,8 @@ jobs:
       - run: pip install -q pandas pyarrow requests openpyxl
 
       - name: Job
+        env:
+          NW: '4'
         run: |
           JOB="$(head -1 .github/flows-job)"
           echo "job: $JOB"
