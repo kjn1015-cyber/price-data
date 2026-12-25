@@ -1,0 +1,62 @@
+name: flows-dev
+
+# Temporary: runs one-off jobs for the investor-flow collectors from the flows-dev branch.
+# Write the job on the first line of .github/flows-job and push:
+#   probe                 print what each source answers (writes nothing)
+#   backfill 2014 2026    KRX daily stock panel, one file per year, pushed to the flows-backfill branch
+
+on:
+  push:
+    branches: [flows-dev]
+    paths: ['.github/flows-job']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flows-dev
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -q pandas pyarrow requests openpyxl
+
+      - name: Job
+        run: |
+          JOB="$(head -1 .github/flows-job)"
+          echo "job: $JOB"
+          set -- $JOB
+          URL="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          case "$1" in
+            probe)
+              python scripts/collect_flows.py probe ;;
+            backfill)
+              Y1="$2"; Y2="$3"
+              if git ls-remote --exit-code --heads "$URL" flows-backfill >/dev/null; then
+                git clone -q --depth 1 --branch flows-backfill "$URL" bf
+              else
+                mkdir bf && git -C bf init -q -b flows-backfill
+              fi
+              git -C bf config user.name "price-data bot"
+              git -C bf config user.email "actions@users.noreply.github.com"
+              rc=0
+              for y in $(seq "$Y1" "$Y2"); do
+                if [ -f "bf/panel_$y.parquet" ] && [ "$y" != "$(TZ=Asia/Seoul date +%Y)" ]; then echo "skip $y (already there)"; continue; fi
+                python scripts/collect_flows.py backfill bf "$y" "$y" || rc=1
+                git -C bf add -A
+                git -C bf commit -q -m "backfill $y" || true
+                git -C bf push -q "$URL" flows-backfill || rc=1
+              done
+              exit $rc ;;
+            *)
+              echo "unknown job"; exit 1 ;;
+          esac
