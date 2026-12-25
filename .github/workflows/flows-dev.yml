@@ -34,6 +34,7 @@ jobs:
       - name: Job
         env:
           NW: '1'
+          KRX_PAUSE: '0.5'
         run: |
           JOB="$(head -1 .github/flows-job)"
           echo "job: $JOB"

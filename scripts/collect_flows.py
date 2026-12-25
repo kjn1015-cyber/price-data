@@ -132,6 +132,7 @@ def krx_prices(ymd):
         return None
     df = pd.DataFrame({
         'code': [r.get('ISU_SRT_CD') for r in rows],
+        'isin': [r.get('ISU_CD') for r in rows],
         'name': [r.get('ISU_ABBRV') for r in rows],
         'market': [r.get('MKT_NM') for r in rows],
         'sect': [r.get('SECT_TP_NM') for r in rows],
