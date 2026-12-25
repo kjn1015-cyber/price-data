@@ -15,7 +15,7 @@ Usage:
     python scripts/collect_flows.py flowkr DATA_DIR          # rolling KRX panel + market totals + industries -> DATA_DIR/flows/kr/
     python scripts/collect_flows.py flowus DATA_DIR          # COT, short interest, ETF shares -> DATA_DIR/flows/us/
 
-Be gentle with KRX: NW parallel days (default 3), a short pause between calls, back-off on errors.
+Be gentle with KRX: one call at a time, about one a second (NW, KRX_PAUSE). It stops by itself when KRX keeps refusing.
 """
 import datetime as dt
 import io
@@ -33,8 +33,8 @@ import requests
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KST = dt.timezone(dt.timedelta(hours=9))
-NW = int(os.environ.get('NW', '3'))
-PAUSE = float(os.environ.get('KRX_PAUSE', '0.15'))
+NW = int(os.environ.get('NW', '1'))                      # KRX blocks an address that asks too fast: one call at a time,
+PAUSE = float(os.environ.get('KRX_PAUSE', '0.7'))        # about one a second. (5 a second got error pages after ~20 minutes.)
 
 # ---------------------------------------------------------------- KRX
 KRX_URL = 'https://data.krx.co.kr/comm/bldAttendant/getJsonData.cmd'
@@ -53,8 +53,12 @@ INV_COLS = ['fin', 'insur', 'trust', 'pef', 'bank', 'otherfin', 'pens', 'corp', 
 MARKETS = ('KOSPI', 'KOSDAQ', 'KOSDAQ GLOBAL')
 
 _tls = threading.local()
-_stat = {'calls': 0, 'retries': 0}
+_stat = {'calls': 0, 'retries': 0, 'bad_run': 0}
 _lock = threading.Lock()
+
+
+class KrxRefusing(RuntimeError):
+    """KRX keeps answering with its error page: stop instead of asking again."""
 
 
 def krx_session(fresh=False):
@@ -74,21 +78,27 @@ def krx(bld, **params):
     """One KRX statistics call -> parsed JSON. Raises after 6 tries."""
     data = {'bld': bld, 'locale': 'ko_KR', 'csvxls_isNo': 'false', **params}
     last = None
-    for attempt in range(6):
+    for attempt in range(3):
+        if _stat['bad_run'] >= 12:
+            raise KrxRefusing(f'KRX refused 12 calls in a row (last: {last}); stopped')
         try:
-            r = krx_session(fresh=attempt >= 2).post(KRX_URL, data=data, timeout=90)
+            r = krx_session(fresh=attempt >= 1).post(KRX_URL, data=data, timeout=90)
             txt = r.text
             if r.status_code == 200 and txt.lstrip().startswith('{'):
                 with _lock:
                     _stat['calls'] += 1
-                time.sleep(PAUSE + random.random() * PAUSE)
+                    _stat['bad_run'] = 0
+                time.sleep(PAUSE + random.random() * 0.4)
                 return json.loads(txt)
-            last = f'HTTP {r.status_code} {txt[:160]!r}'
+            last = f'HTTP {r.status_code} {" ".join(txt[:400].split())[:120]!r}'
+            if r.status_code == 400:                      # a refused request (e.g. INVALIDPERIOD2) will not change on retry
+                break
         except Exception as e:  # noqa
             last = f'{type(e).__name__}: {e}'
         with _lock:
             _stat['retries'] += 1
-        time.sleep(2.0 * (attempt + 1) + random.random() * 2)
+            _stat['bad_run'] += 1
+        time.sleep(20.0 * (attempt + 1) + random.random() * 5)
     raise RuntimeError(f'KRX {bld} {params}: {last}')
 
 
@@ -171,9 +181,16 @@ def weekdays(d1, d2):
 def krx_days(ymds, inv_keys, label=''):
     t0, out, fails = time.time(), [], []
 
+    stop = {'why': None}
+
     def one(ymd):
+        if stop['why']:
+            return ymd, RuntimeError('skipped: ' + stop['why'])
         try:
             return ymd, krx_day(ymd, inv_keys)
+        except KrxRefusing as e:
+            stop['why'] = str(e)[:160]
+            return ymd, e
         except Exception as e:  # noqa
             return ymd, e
 
@@ -210,12 +227,43 @@ def run_backfill(out_dir, y1, y2):
     for y in range(int(y1), int(y2) + 1):
         d1 = dt.date(y, 1, 1)
         d2 = min(dt.date(y, 12, 31), today - dt.timedelta(days=1) if dt.datetime.now(KST).hour < 21 else today)
+        path = os.path.join(out_dir, f'panel_{y}.parquet')
+        if os.path.exists(path) and y != today.year:           # the year is there: only add investor types it lacks
+            old = pd.read_parquet(path)
+            missing = [k for k in inv_keys if 'net_' + k not in old.columns]
+            if not missing:
+                print(f'{y}: nothing to add'); continue
+            add_days = sorted(old['date'].dt.strftime('%Y%m%d').unique())
+            got, fails = {}, []
+            t0 = time.time()
+            for i, ymd in enumerate(add_days, 1):
+                try:
+                    got[ymd] = {k: krx_netbuy(ymd, k) for k in missing}
+                except KrxRefusing as e:
+                    sys.exit(f'{y}: {e}')
+                except Exception as e:  # noqa
+                    fails.append((ymd, str(e)[:200]))
+                if i % 25 == 0 or i == len(add_days):
+                    print(f'  {y} add {missing} {i}/{len(add_days)} days, calls {_stat["calls"]}, retries {_stat["retries"]}, fails {len(fails)}, {time.time() - t0:.0f}s', flush=True)
+            if fails:
+                sys.exit(f'{y}: {len(fails)} days failed while adding {missing}: {fails[:3]}')
+            key = old['date'].dt.strftime('%Y%m%d')
+            for k in missing:
+                old['net_' + k] = [int(round(got[d][k].get(c, 0.0) or 0.0)) for d, c in zip(key, old['code'])]
+            old.to_parquet(path, index=False, compression='zstd')
+            m = json.load(open(os.path.join(out_dir, f'meta_{y}.json'), encoding='utf-8'))
+            m['inv'] = [c[4:] for c in old.columns if c.startswith('net_')]
+            json.dump(m, open(os.path.join(out_dir, f'meta_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+            print(f'{y}: added {missing}', flush=True)
+            continue
         frames, fails = krx_days(weekdays(d1, d2), inv_keys, label=f'{y} ')
-        if fails:                                              # one slow retry pass
+        if fails and not any('refused 12 calls' in f[1] or f[1].startswith('skipped') for f in fails):   # one slow retry pass
             print(f'  retrying {len(fails)} failed days', flush=True)
-            time.sleep(30)
+            time.sleep(60)
             more, fails = krx_days([f[0] for f in fails], inv_keys, label=f'{y} retry ')
             frames += more
+        if fails:                                              # an incomplete year is not written
+            sys.exit(f'{y}: {len(fails)} days failed, year not saved: {fails[:3]}')
         if not frames:
             print(f'{y}: no data'); continue
         df = pd.concat(frames, ignore_index=True)
@@ -230,8 +278,6 @@ def run_backfill(out_dir, y1, y2):
                 'made_kst': dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M')}
         json.dump(meta, open(os.path.join(out_dir, f'meta_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         print(json.dumps(meta, ensure_ascii=False), flush=True)
-        if fails:
-            sys.exit(f'{y}: {len(fails)} days failed twice: {fails[:5]}')
 
 
 def year_pieces(d1, d2, days=360):

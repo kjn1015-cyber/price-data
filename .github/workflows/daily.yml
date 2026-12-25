@@ -5,14 +5,16 @@ on:
     - cron: '30 7 * * 1-5'    # 국장: 16:30 KST (월~금)
     - cron: '15 21 * * 1-5'   # 미장: 06:15 KST (화~토, 전날 미국 종가)
     - cron: '0 0 * * 1-5'     # KRX 공식: 09:00 KST (키가 있을 때만, 빠진 날짜를 채움)
+    - cron: '40 11 * * 1-5'   # 국장 수급: 20:40 KST (월~금, KRX 투자자별 숫자가 확정된 뒤)
+    - cron: '30 2 * * 2-6'    # 미장 수급: 11:30 KST (화~토, ETF 좌수 공시 뒤; 토요일에 그 주 COT가 잡힘)
   workflow_dispatch:
     inputs:
       market:
-        description: 'kr / us / krx / all'
+        description: 'kr / us / krx / all(시세 전부) / flowkr / flowus / flows(수급 전부)'
         required: true
         default: 'all'
         type: choice
-        options: [all, kr, us, krx]
+        options: [all, kr, us, krx, flowkr, flowus, flows]
 
 permissions:
   contents: write
@@ -32,7 +34,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - run: pip install -q pandas pyarrow
+      - run: pip install -q pandas pyarrow requests openpyxl
 
       - name: Pick markets
         id: pick
@@ -41,9 +43,12 @@ jobs:
             '30 7 * * 1-5')  M="kr krx" ;;
             '15 21 * * 1-5') M="us" ;;
             '0 0 * * 1-5')   M="krx" ;;
+            '40 11 * * 1-5') M="flowkr" ;;
+            '30 2 * * 2-6')  M="flowus" ;;
             *) case "${{ inputs.market }}" in
-                 all) M="kr us krx" ;;
-                 *)   M="${{ inputs.market }}" ;;
+                 all)   M="kr us krx" ;;
+                 flows) M="flowkr flowus" ;;
+                 *)     M="${{ inputs.market }}" ;;
                esac ;;
           esac
           echo "markets=$M" >> "$GITHUB_OUTPUT"
@@ -64,12 +69,18 @@ jobs:
         env:
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
         run: |
-          rc=0
+          rc=0; flow=0
           for m in ${{ steps.pick.outputs.markets }}; do
             echo "::group::$m"
-            python scripts/collect.py "$m" data || rc=1
+            case "$m" in
+              flow*) python scripts/collect_flows.py "$m" data || rc=1; flow=1 ;;
+              *)     python scripts/collect.py "$m" data || rc=1 ;;
+            esac
             echo "::endgroup::"
           done
+          if [ "$flow" = 1 ]; then           # 수급 대시보드가 읽는 작은 표를 다시 만든다
+            python scripts/flows_dashboard.py data || rc=1
+          fi
           exit $rc
 
       - name: Publish data branch

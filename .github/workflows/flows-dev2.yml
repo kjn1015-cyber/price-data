@@ -35,8 +35,6 @@ jobs:
           rm -rf data/.git
 
       - name: Job
-        env:
-          NW: '2'
         run: |
           JOB="$(head -1 .github/flows-job2)"
           echo "job: $JOB"
@@ -46,6 +44,7 @@ jobs:
             if [ "$m" = probe ]; then python scripts/collect_flows.py probe || rc=1; else python scripts/collect_flows.py "$m" data || rc=1; fi
             echo "::endgroup::"
           done
+          [ "$JOB" = probe ] || python scripts/flows_dashboard.py data || rc=1
           ls -la data/flows/* 2>/dev/null || true
           exit $rc
 

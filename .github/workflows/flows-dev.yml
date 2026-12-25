@@ -3,7 +3,8 @@ name: flows-dev
 # Temporary: runs one-off jobs for the investor-flow collectors from the flows-dev branch.
 # Write the job on the first line of .github/flows-job and push:
 #   probe                 print what each source answers (writes nothing)
-#   backfill 2014 2026    KRX daily stock panel, one file per year, pushed to the flows-backfill branch
+#   backfill 2014 2026 [fore,pens]   KRX daily stock panel, one file per year, pushed to the flows-backfill branch.
+#                         A year that is already there only gets the investor types it lacks.
 
 on:
   push:
@@ -32,7 +33,7 @@ jobs:
 
       - name: Job
         env:
-          NW: '4'
+          NW: '1'
         run: |
           JOB="$(head -1 .github/flows-job)"
           echo "job: $JOB"
@@ -50,15 +51,13 @@ jobs:
               fi
               git -C bf config user.name "price-data bot"
               git -C bf config user.email "actions@users.noreply.github.com"
-              rc=0
+              [ -n "$4" ] && export INV_KEYS="$4"          # e.g. backfill 2018 2026 fore,pens
               for y in $(seq "$Y1" "$Y2"); do
-                if [ -f "bf/panel_$y.parquet" ] && [ "$y" != "$(TZ=Asia/Seoul date +%Y)" ]; then echo "skip $y (already there)"; continue; fi
-                python scripts/collect_flows.py backfill bf "$y" "$y" || rc=1
+                python scripts/collect_flows.py backfill bf "$y" "$y" || { echo "stopped at $y"; exit 1; }
                 git -C bf add -A
-                git -C bf commit -q -m "backfill $y" || true
-                git -C bf push -q "$URL" flows-backfill || rc=1
-              done
-              exit $rc ;;
+                git -C bf commit -q -m "backfill $y ${INV_KEYS:-all}" || true
+                git -C bf push -q "$URL" flows-backfill || exit 1
+              done ;;
             *)
               echo "unknown job"; exit 1 ;;
           esac
