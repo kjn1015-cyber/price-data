@@ -234,29 +234,69 @@ def run_backfill(out_dir, y1, y2):
             sys.exit(f'{y}: {len(fails)} days failed twice: {fails[:5]}')
 
 
+def year_pieces(d1, d2, days=360):
+    """KRX refuses long ranges (HTTP 400 INVALIDPERIOD2 above 2 years): split into pieces of <= `days` days."""
+    a, b, out = pd.Timestamp(d1), pd.Timestamp(d2), []
+    while a <= b:
+        e = min(a + pd.Timedelta(days=days), b)
+        out.append((a.strftime('%Y%m%d'), e.strftime('%Y%m%d')))
+        a = e + pd.Timedelta(days=1)
+    return out
+
+
 def krx_market_flows(d1, d2):
     """[12008] market-wide net buying by investor type, daily, KOSPI and KOSDAQ (KRW)."""
     out = []
     for mkt, mid in (('KOSPI', 'STK'), ('KOSDAQ', 'KSQ')):
-        j = krx('dbms/MDC/STAT/standard/MDCSTAT02203', inqTpCd='2', trdVolVal='2', askBid='3', mktId=mid,
-                strtDd=d1, endDd=d2, detailView='1', money='1')
-        for r in rows_of(j):
-            row = {'date': pd.Timestamp(str(r.get('TRD_DD')).replace('/', '-')), 'market': mkt}
-            for i, k in enumerate(INV_COLS, 1):
-                row['net_' + k] = num(r.get(f'TRDVAL{i}'))
-            out.append(row)
-    return pd.DataFrame(out).sort_values(['market', 'date']).reset_index(drop=True) if out else pd.DataFrame()
+        for a, b in year_pieces(d1, d2):
+            j = krx('dbms/MDC/STAT/standard/MDCSTAT02203', inqTpCd='2', trdVolVal='2', askBid='3', mktId=mid,
+                    strtDd=a, endDd=b, detailView='1', money='1')
+            for r in rows_of(j):
+                row = {'date': pd.Timestamp(str(r.get('TRD_DD')).replace('/', '-')), 'market': mkt}
+                for i, k in enumerate(INV_COLS, 1):
+                    row['net_' + k] = num(r.get(f'TRDVAL{i}'))
+                out.append(row)
+    if not out:
+        return pd.DataFrame()
+    return pd.DataFrame(out).drop_duplicates(['market', 'date']).sort_values(['market', 'date']).reset_index(drop=True)
 
 
 def krx_index(d1, d2):
     """KOSPI / KOSDAQ index closes (benchmark and trading calendar)."""
     out = []
-    for name, a, b in (('KOSPI', '1', '001'), ('KOSDAQ', '2', '001')):
-        j = krx('dbms/MDC/STAT/standard/MDCSTAT00301', indIdx=a, indIdx2=b, strtDd=d1, endDd=d2, share='2', money='3')
-        for r in rows_of(j):
-            out.append({'date': pd.Timestamp(str(r.get('TRD_DD')).replace('/', '-')), 'index': name,
-                        'close': num(r.get('CLSPRC_IDX')), 'value': num(r.get('ACC_TRDVAL')), 'mcap': num(r.get('MKTCAP'))})
-    return pd.DataFrame(out).sort_values(['index', 'date']).reset_index(drop=True) if out else pd.DataFrame()
+    for name, a0, b0 in (('KOSPI', '1', '001'), ('KOSDAQ', '2', '001')):
+        for a, b in year_pieces(d1, d2):
+            j = krx('dbms/MDC/STAT/standard/MDCSTAT00301', indIdx=a0, indIdx2=b0, strtDd=a, endDd=b, share='2', money='3')
+            for r in rows_of(j):
+                out.append({'date': pd.Timestamp(str(r.get('TRD_DD')).replace('/', '-')), 'index': name,
+                            'close': num(r.get('CLSPRC_IDX')), 'value': num(r.get('ACC_TRDVAL')), 'mcap': num(r.get('MKTCAP'))})
+    if not out:
+        return pd.DataFrame()
+    return pd.DataFrame(out).drop_duplicates(['index', 'date']).sort_values(['index', 'date']).reset_index(drop=True)
+
+
+def krx_sector_baskets(ymd):
+    """Constituents of the sector ETFs listed in universe/kr_extra.txt ([13108] PDF): one basket per sector."""
+    wanted = {}
+    section = ''
+    for line in open(os.path.join(ROOT, 'universe', 'kr_extra.txt'), encoding='utf-8'):
+        if line.startswith('#'):
+            section = line
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2 and '섹터 ETF' in section and parts[0][:6].isdigit():
+            wanted[parts[0][:6]] = parts[1].strip()
+    etfs = rows_of(krx('dbms/MDC/STAT/standard/MDCSTAT04301', trdDd=ymd, share='1', money='1'))
+    isin = {r.get('ISU_SRT_CD'): r.get('ISU_CD') for r in etfs}
+    out = []
+    for code, label in wanted.items():
+        if code not in isin:
+            continue
+        for r in rows_of(krx('dbms/MDC/STAT/standard/MDCSTAT05001', trdDd=ymd, isuCd=isin[code])):
+            c = str(r.get('COMPST_ISU_CD') or '')
+            out.append({'etf': code, 'etf_name': label, 'code': c[:6] if len(c) == 6 else c[3:9] if len(c) == 12 else c,
+                        'name': r.get('COMPST_ISU_NM'), 'weight': num(r.get('COMPST_RTO')), 'amount': num(r.get('VALU_AMT'))})
+    return pd.DataFrame(out)
 
 
 def krx_industry(ymd):
@@ -307,12 +347,12 @@ def run_flowkr(data_dir):
 
     d1, d2 = pd.Timestamp(days[0]).strftime('%Y%m%d'), pd.Timestamp(days[-1]).strftime('%Y%m%d')
     for name, fn in (('market', lambda: krx_market_flows(d1, d2)), ('index', lambda: krx_index(d1, d2)),
-                     ('industry', lambda: krx_industry(d2))):
+                     ('industry', lambda: krx_industry(d2)), ('sector_etf', lambda: krx_sector_baskets(d2))):
         try:
             x = fn()
             if len(x):
-                if name == 'industry':
-                    x.to_csv(os.path.join(out, 'industry.csv'), index=False, encoding='utf-8-sig')
+                if name in ('industry', 'sector_etf'):
+                    x.to_csv(os.path.join(out, name + '.csv'), index=False, encoding='utf-8-sig')
                 else:
                     x.to_parquet(os.path.join(out, name + '.parquet'), index=False, compression='zstd')
             else:
@@ -346,6 +386,206 @@ def http_get(url, headers=None, timeout=60, tries=4):
             last = f'{type(e).__name__}: {e}'
         time.sleep(2 * (a + 1))
     raise RuntimeError(f'{url}: {last}')
+
+
+SPDR = ['SPY', 'DIA', 'XLB', 'XLC', 'XLE', 'XLF', 'XLI', 'XLK', 'XLP', 'XLRE', 'XLU', 'XLV', 'XLY',       # market + 11 sectors
+        'XBI', 'XAR', 'XME', 'KRE', 'XHB', 'XRT', 'XOP', 'XSD', 'XSW', 'KBE', 'KIE', 'XPH', 'XTN']        # SPDR industry funds
+COT_CODES = {'13874+': 'S&P 500', '20974+': 'NASDAQ-100', '239742': 'Russell 2000', '12460+': 'DJIA', '1170E1': 'VIX'}
+COT_COLS = {'Open_Interest_All': 'oi',
+            'Dealer_Positions_Long_All': 'dealer_long', 'Dealer_Positions_Short_All': 'dealer_short',
+            'Asset_Mgr_Positions_Long_All': 'am_long', 'Asset_Mgr_Positions_Short_All': 'am_short',
+            'Lev_Money_Positions_Long_All': 'lev_long', 'Lev_Money_Positions_Short_All': 'lev_short',
+            'Other_Rept_Positions_Long_All': 'other_long', 'Other_Rept_Positions_Short_All': 'other_short',
+            'NonRept_Positions_Long_All': 'small_long', 'NonRept_Positions_Short_All': 'small_short'}
+
+
+def us_cot(years=5):
+    """CFTC Traders in Financial Futures (futures only), weekly, index futures."""
+    y0 = dt.datetime.now(KST).year
+    frames = []
+    for y in range(y0 - years + 1, y0 + 1):
+        r = http_get(f'https://www.cftc.gov/files/dea/history/fut_fin_txt_{y}.zip')
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        df = pd.read_csv(z.open(z.namelist()[0]), low_memory=False)
+        df['code'] = df['CFTC_Contract_Market_Code'].astype(str).str.strip()
+        df = df[df['code'].isin(COT_CODES)]
+        x = pd.DataFrame({'date': pd.to_datetime(df['Report_Date_as_YYYY-MM-DD']), 'code': df['code'],
+                          'market': df['code'].map(COT_CODES), 'name': df['Market_and_Exchange_Names'].astype(str).str.strip()})
+        for c, k in COT_COLS.items():
+            x[k] = pd.to_numeric(df[c], errors='coerce')
+        frames.append(x)
+    out = pd.concat(frames, ignore_index=True).drop_duplicates(['code', 'date']).sort_values(['market', 'date']).reset_index(drop=True)
+    return out
+
+
+def us_universe():
+    """S&P 500 + the extra symbols that are stocks or ETFs."""
+    sp = pd.read_csv(os.path.join(ROOT, 'universe', 'us_sp500.csv'))
+    rows = [{'symbol': t, 'name': n, 'group': 'S&P500', 'sector': s} for t, n, s in zip(sp['ticker'], sp['name'], sp['sector'])]
+    for line in open(os.path.join(ROOT, 'universe', 'us_extra.txt'), encoding='utf-8'):
+        line = line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if any(ch in parts[0] for ch in '^='):
+            continue
+        if parts[0].endswith('.NYB'):
+            continue
+        rows.append({'symbol': parts[0], 'name': parts[1].strip() if len(parts) > 1 else '', 'group': 'EXTRA', 'sector': ''})
+    return pd.DataFrame(rows).drop_duplicates('symbol')
+
+
+def _norm(sym):
+    return ''.join(ch for ch in str(sym).upper() if ch.isalnum())
+
+
+def finra_candidates(months=8):
+    """Settlement dates are mid-month (15th or the business day before) and the last business day of the month."""
+    today = dt.datetime.now(KST).date()
+    out = []
+    y, m = today.year, today.month
+    for _ in range(months):
+        last = (dt.date(y + (m == 12), (m % 12) + 1, 1) - dt.timedelta(days=1))
+        out.append([last - dt.timedelta(days=k) for k in range(0, 5)])
+        out.append([dt.date(y, m, 15) - dt.timedelta(days=k) for k in range(0, 5)])
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return [[d for d in c if d <= today and d.weekday() < 5] for c in out]
+
+
+def us_short_interest(path, uni):
+    """FINRA equity short interest files (all US-listed and OTC). Keeps the universe's symbols, newest 14 settlement dates."""
+    old = pd.read_parquet(path) if os.path.exists(path) else pd.DataFrame()
+    have = set(old['settle'].dt.strftime('%Y%m%d')) if len(old) else set()
+    want = {_norm(s): s for s in uni['symbol']}
+    frames, notes = [], []
+    for cands in finra_candidates():
+        for d in cands:
+            ymd = d.strftime('%Y%m%d')
+            if ymd in have:
+                break
+            try:
+                r = http_get(f'https://cdn.finra.org/equity/otcmarket/biweekly/shrt{ymd}.csv', tries=1)
+            except Exception:
+                continue
+            df = pd.read_csv(io.StringIO(r.text), sep='|', dtype=str)
+            df['key'] = df['symbolCode'].map(_norm)
+            df = df[df['key'].isin(want)]
+            x = pd.DataFrame({'settle': pd.to_datetime(df['settlementDate']), 'symbol': df['key'].map(want),
+                              'market_class': df['marketClassCode'],
+                              'short': pd.to_numeric(df['currentShortPositionQuantity'], errors='coerce'),
+                              'prev_short': pd.to_numeric(df['previousShortPositionQuantity'], errors='coerce'),
+                              'adv': pd.to_numeric(df['averageDailyVolumeQuantity'], errors='coerce'),
+                              'days_to_cover': pd.to_numeric(df['daysToCoverQuantity'], errors='coerce')})
+            frames.append(x)
+            notes.append(f'{ymd}: {len(x)} symbols')
+            break
+    df = pd.concat([old] + frames, ignore_index=True) if frames else old
+    if len(df):
+        df = df.sort_values(['symbol', 'settle', 'short']).drop_duplicates(['symbol', 'settle'], keep='last')
+        keep = sorted(df['settle'].unique())[-14:]
+        df = df[df['settle'].isin(keep)].reset_index(drop=True)
+    return df, notes
+
+
+def yahoo_shares(symbols):
+    """Shares outstanding and market cap (Yahoo v7 quote, needs a crumb)."""
+    s = requests.Session()
+    s.headers.update(UA)
+    try:
+        s.get('https://fc.yahoo.com', timeout=20)
+    except Exception:
+        pass
+    crumb = s.get('https://query2.finance.yahoo.com/v1/test/getcrumb', timeout=20).text
+    out = []
+    ys = [x.replace('.', '-') for x in symbols]
+    for i in range(0, len(ys), 50):
+        r = s.get('https://query2.finance.yahoo.com/v7/finance/quote', params={'symbols': ','.join(ys[i:i + 50]), 'crumb': crumb}, timeout=30)
+        for q in ((r.json().get('quoteResponse') or {}).get('result') or []):
+            out.append({'symbol': q.get('symbol', '').replace('-', '.'), 'shares_out': q.get('sharesOutstanding'), 'mcap': q.get('marketCap'),
+                        'price': q.get('regularMarketPrice'), 'type': q.get('quoteType')})
+        time.sleep(0.5)
+    return pd.DataFrame(out)
+
+
+def ssga_navhist(ticker, rows=520):
+    """State Street's NAV history file: date, NAV, shares outstanding, total net assets."""
+    r = http_get('https://www.ssga.com/us/en/intermediary/etfs/library-content/products/fund-data/etfs/us/'
+                 f'navhist-us-en-{ticker.lower()}.xlsx')
+    x = pd.read_excel(io.BytesIO(r.content), header=None)
+    h = x.index[x[0].astype(str).str.strip() == 'Date'][0]
+    d = x.iloc[h + 1:, :4].copy()
+    d.columns = ['date', 'nav', 'shares', 'aum']
+    d['date'] = pd.to_datetime(d['date'], format='%d-%b-%Y', errors='coerce')
+    d = d.dropna(subset=['date'])
+    for c in ('nav', 'shares', 'aum'):
+        d[c] = pd.to_numeric(d[c], errors='coerce')
+    d = d.dropna(subset=['nav', 'shares']).sort_values('date').tail(rows)
+    d['flow'] = d['shares'].diff() * d['nav']            # creations minus redemptions, in dollars
+    d.insert(0, 'ticker', ticker)
+    return d.reset_index(drop=True)
+
+
+def run_flowus(data_dir):
+    out = os.path.join(data_dir, 'flows', 'us')
+    os.makedirs(out, exist_ok=True)
+    notes, asof = [], {}
+    uni = us_universe()
+
+    try:
+        cot = us_cot()
+        cot.to_parquet(os.path.join(out, 'cot.parquet'), index=False, compression='zstd')
+        asof['cot'] = str(cot['date'].max().date())
+        print('cot rows', len(cot), 'last', asof['cot'], flush=True)
+    except Exception as e:  # noqa
+        notes.append(f'cot: {str(e)[:200]}')
+
+    try:
+        path = os.path.join(out, 'short_interest.parquet')
+        si, n = us_short_interest(path, uni)
+        notes += [f'short interest {x}' for x in n]
+        if len(si):
+            si.to_parquet(path, index=False, compression='zstd')
+            asof['short_interest'] = str(si['settle'].max().date())
+            print('short interest rows', len(si), 'dates', si['settle'].nunique(), 'last', asof['short_interest'], flush=True)
+        else:
+            notes.append('short interest: no file found')
+    except Exception as e:  # noqa
+        notes.append(f'short interest: {str(e)[:200]}')
+
+    try:
+        sh = yahoo_shares(list(uni['symbol']))
+        if len(sh) >= 400:
+            sh.merge(uni, on='symbol', how='left').to_csv(os.path.join(out, 'shares.csv'), index=False)
+            asof['shares'] = dt.datetime.now(KST).strftime('%Y-%m-%d')
+            print('shares rows', len(sh), flush=True)
+        else:
+            notes.append(f'shares: only {len(sh)} rows, kept the previous file')
+    except Exception as e:  # noqa
+        notes.append(f'shares: {str(e)[:200]}')
+
+    frames = []
+    for t in SPDR:
+        try:
+            frames.append(ssga_navhist(t))
+        except Exception as e:  # noqa
+            notes.append(f'etf {t}: {str(e)[:120]}')
+        time.sleep(0.3)
+    if frames:
+        etf = pd.concat(frames, ignore_index=True)
+        etf.to_parquet(os.path.join(out, 'etf_shares.parquet'), index=False, compression='zstd')
+        asof['etf'] = str(etf['date'].max().date())
+        print('etf rows', len(etf), 'funds', etf['ticker'].nunique(), 'last', asof['etf'], flush=True)
+
+    meta = {'asof': asof, 'fetched_at_kst': dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M'), 'notes': notes[:60],
+            'etf_funds': SPDR, 'cot_markets': COT_CODES,
+            'units': 'cot: contracts; short_interest: shares; etf flow: USD (change in shares outstanding x NAV)'}
+    json.dump(meta, open(os.path.join(out, 'meta.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    print(json.dumps(meta, ensure_ascii=False), flush=True)
+    if not asof:
+        sys.exit('flowus: every source failed')
+
 
 
 def show(label, fn):
@@ -386,7 +626,19 @@ def run_probe():
 
     def p_mkt_long():
         x = krx_market_flows('20240101', ymd)
-        return f'3y range rows {len(x)} first {x["date"].min()} last {x["date"].max()}'
+        return f'3y range in pieces: rows {len(x)} first {x["date"].min()} last {x["date"].max()}'
+
+    def p_baskets():
+        x = krx_sector_baskets(ymd)
+        return (f'rows {len(x)} etfs {x["etf"].nunique()} stocks {x["code"].nunique()} sample {x.head(3).to_dict("records")} '
+                f'weight sum by etf (first 5) {x.groupby("etf_name")["weight"].sum().head(5).round(1).to_dict()}')
+
+    def p_etf_raw():
+        etfs = rows_of(krx('dbms/MDC/STAT/standard/MDCSTAT04301', trdDd=ymd, share='1', money='1'))
+        one = [r for r in etfs if r.get('ISU_SRT_CD') == '091160']
+        pdf = krx('dbms/MDC/STAT/standard/MDCSTAT05001', trdDd=ymd, isuCd=one[0]['ISU_CD']) if one else {}
+        rows = rows_of(pdf)
+        return f'etf rows {len(etfs)} first {json.dumps(one[0], ensure_ascii=False) if one else None} | pdf keys {list(pdf.keys())} rows {len(rows)} first {json.dumps(rows[0], ensure_ascii=False) if rows else None}'
 
     def p_idx():
         x = krx_index('20150101', '20151231')
@@ -397,15 +649,11 @@ def run_probe():
         x = krx_industry(ymd)
         return f'rows {len(x)} industries {x["industry"].nunique()} sample {x.head(2).to_dict("records")} names {sorted(x["industry"].dropna().unique())[:60]}'
 
-    def p_stock_long():
-        j = krx('dbms/MDC/STAT/standard/MDCSTAT02303', inqTpCd='2', trdVolVal='2', askBid='3', isuCd='KR7005930003', isuCd2='KR7005930003',
-                strtDd='20150101', endDd=ymd, detailView='1', money='1')
-        rows = rows_of(j)
-        return f'per-stock daily, 12y range: rows {len(rows)} first {rows[-1].get("TRD_DD") if rows else None} last {rows[0].get("TRD_DD") if rows else None}'
 
     for label, fn in (('KRX 12001 prices', p_prices), ('KRX 12010 net buy (foreign)', p_net), ('KRX 2015 day', p_old),
                       ('KRX holiday', p_holiday), ('KRX 12008 market flows', p_mkt), ('KRX 12008 long range', p_mkt_long),
-                      ('KRX index', p_idx), ('KRX 12025 industry', p_ind), ('KRX 12009 per-stock long range', p_stock_long)):
+                      ('KRX index', p_idx), ('KRX 12025 industry', p_ind), ('KRX ETF + PDF raw', p_etf_raw),
+                      ('KRX sector baskets', p_baskets)):
         show(label, fn)
     print('KRX calls', _stat)
 
@@ -495,5 +743,7 @@ if __name__ == '__main__':
         run_backfill(a[1], a[2], a[3])
     elif a[:1] == ['flowkr'] and len(a) == 2:
         run_flowkr(a[1])
+    elif a[:1] == ['flowus'] and len(a) == 2:
+        run_flowus(a[1])
     else:
         sys.exit(__doc__)

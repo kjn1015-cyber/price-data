@@ -1,0 +1,64 @@
+name: flows-dev2
+
+# Temporary: tests the daily flow collectors from the flows-dev branch while the backfill runs.
+# First line of .github/flows-job2:  probe | flowkr | flowus | flowkr flowus
+
+on:
+  push:
+    branches: [flows-dev]
+    paths: ['.github/flows-job2']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: price-data          # same group as daily-prices: both publish the data branch
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -q pandas pyarrow requests openpyxl
+
+      - name: Get previous data
+        run: |
+          URL="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git clone -q --depth 1 --branch data "$URL" data
+          rm -rf data/.git
+
+      - name: Job
+        env:
+          NW: '2'
+        run: |
+          JOB="$(head -1 .github/flows-job2)"
+          echo "job: $JOB"
+          rc=0
+          for m in $JOB; do
+            echo "::group::$m"
+            if [ "$m" = probe ]; then python scripts/collect_flows.py probe || rc=1; else python scripts/collect_flows.py "$m" data || rc=1; fi
+            echo "::endgroup::"
+          done
+          ls -la data/flows/* 2>/dev/null || true
+          exit $rc
+
+      - name: Publish data branch
+        if: always()
+        run: |
+          JOB="$(head -1 .github/flows-job2)"
+          [ "$JOB" = probe ] && exit 0
+          cd data
+          [ -d flows ] || { echo "nothing to publish"; exit 0; }
+          git init -q -b data
+          git config user.name "price-data bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "data $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M KST') ($JOB)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
