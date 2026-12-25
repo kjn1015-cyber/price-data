@@ -1,0 +1,17 @@
+{
+ "year": 2022,
+ "days": 246,
+ "first": "2022-01-03",
+ "last": "2022-12-29",
+ "stocks_all": 2603,
+ "stocks_kept": 1987,
+ "rows": 478590,
+ "min_mcap": 100000000000.0,
+ "inv": [
+  "fore"
+ ],
+ "failed_days": [],
+ "calls": 506,
+ "retries": 0,
+ "made_kst": "2026-12-25 17:28"
+}
