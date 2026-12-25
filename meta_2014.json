@@ -1,0 +1,22 @@
+{
+ "year": 2014,
+ "days": 245,
+ "first": "2014-01-02",
+ "last": "2014-12-30",
+ "stocks_all": 2010,
+ "stocks_kept": 1060,
+ "rows": 252727,
+ "min_mcap": 100000000000.0,
+ "inv": [
+  "fore",
+  "pens",
+  "trust",
+  "pef",
+  "fin",
+  "inst"
+ ],
+ "failed_days": [],
+ "calls": 1731,
+ "retries": 0,
+ "made_kst": "2026-12-25 15:52"
+}
