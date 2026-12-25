@@ -446,12 +446,19 @@ def run_flowkr(data_dir):
     last_ok = today if now.hour >= 18 else today - dt.timedelta(days=1)   # investor figures are final after ~18:00
     old = pd.read_parquet(path) if os.path.exists(path) else pd.DataFrame()
     have = set(old['date'].dt.strftime('%Y%m%d')) if len(old) else set()
+    mpath = os.path.join(out, 'meta.json')
+    closed = set(json.load(open(mpath, encoding='utf-8')).get('closed_days', [])) if os.path.exists(mpath) else set()
     span = weekdays(last_ok - dt.timedelta(days=int(keep_days * 1.6)), last_ok)
     refetch = set(span[-3:])
-    need = [d for d in span if d not in have or d in refetch]
+    first_have = min(have) if have else ''
+    # missing days after the first day we hold (older ones have rolled off), minus known holidays; the last 3 days always
+    need = [d for d in span if d in refetch or (d not in have and d not in closed and d > first_have)]
     print(f'flowkr: have {len(have)} days, fetching {len(need)} weekdays up to {last_ok}', flush=True)
     frames, fails = krx_days(need, inv_keys, label='kr ')
     notes = [f'{d}: {m}' for d, m in fails]
+    got_days = {f['date'].iloc[0].strftime('%Y%m%d') for f in frames}
+    closed |= {d for d in need if d not in got_days and d not in {f[0] for f in fails} and d not in refetch}   # weekdays with no trading
+    closed = {d for d in closed if d >= span[0]}
     new = tidy(pd.concat(frames, ignore_index=True), inv_keys) if frames else pd.DataFrame()
     if len(new):
         got = set(new['date'].dt.strftime('%Y%m%d'))
@@ -485,6 +492,7 @@ def run_flowkr(data_dir):
     meta = {'asof': str(pd.Timestamp(days[-1]).date()), 'first': str(pd.Timestamp(days[0]).date()), 'days': len(days),
             'stocks': int(df['code'].nunique()), 'rows': int(len(df)), 'min_mcap': min_mcap, 'inv': inv_keys,
             'fetched_at_kst': now.strftime('%Y-%m-%d %H:%M'), 'calls': _stat['calls'], 'retries': _stat['retries'], 'notes': notes[:50],
+            'closed_days': sorted(closed),
             'units': 'net_* = net buying in KRW (buy minus sell); mcap in KRW; fore=외국인 pens=연기금 등 trust=투신 pef=사모 '
                      'fin=금융투자 inst=기관합계 indi=개인'}
     json.dump(meta, open(os.path.join(out, 'meta.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
