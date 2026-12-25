@@ -8,10 +8,26 @@
  "rows": 408284,
  "min_mcap": 100000000000.0,
  "inv": [
-  "fore"
+  "fin",
+  "fore",
+  "indi",
+  "inst",
+  "pef",
+  "pens",
+  "trust"
  ],
  "failed_days": [],
  "calls": 510,
  "retries": 0,
- "made_kst": "2026-12-25 17:02"
+ "made_kst": "2026-12-25 17:02",
+ "types": {
+  "source": "per-stock [12009]",
+  "min_mcap": 300000000000.0,
+  "stocks": 1019,
+  "rows_matched": 242156,
+  "rows_in_universe": 243749,
+  "failed_stocks": [],
+  "fore_check_max_abs_diff": 0.0,
+  "fore_check_rows_differ": 0
+ }
 }
