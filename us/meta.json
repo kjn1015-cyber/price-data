@@ -1,0 +1,12 @@
+{
+ "market": "us",
+ "asof": "2026-12-24",
+ "fetched_at_kst": "2026-12-26 06:43",
+ "range": "3y",
+ "symbols": 568,
+ "ok": 568,
+ "empty": [],
+ "failed": [],
+ "stale_kept_from_previous_run": [],
+ "rows": 424869
+}

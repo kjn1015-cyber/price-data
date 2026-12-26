@@ -1,0 +1,23 @@
+{
+ "made_kst": "2026-12-26 12:14",
+ "tables": [
+  "kr_market",
+  "kr_summary",
+  "kr_sector",
+  "kr_stocks",
+  "us_cot",
+  "us_cot_latest",
+  "us_etf",
+  "us_etf_daily",
+  "us_short",
+  "us_short_sector"
+ ],
+ "notes": [],
+ "kr_asof": "2026-12-24",
+ "kr_stocks": 664,
+ "kr_high60": 38,
+ "cot_asof": "2026-12-21",
+ "etf_asof": "2026-12-23",
+ "short_asof": "2026-11-30",
+ "short_prev": "2026-11-13"
+}

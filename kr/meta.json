@@ -1,0 +1,17 @@
+{
+ "market": "kr",
+ "asof": "2026-12-24",
+ "fetched_at_kst": "2026-12-24 17:29",
+ "range": "3y",
+ "symbols": 909,
+ "ok": 907,
+ "empty": [
+  "121800.KQ",
+  "377460.KQ"
+ ],
+ "failed": [],
+ "stale_kept_from_previous_run": [],
+ "rows": 635248,
+ "listing_date": "2026-12-24",
+ "min_marcap": 200000000000.0
+}

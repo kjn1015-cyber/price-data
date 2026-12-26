@@ -1,0 +1,46 @@
+{
+ "asof": {
+  "cot": "2026-12-21",
+  "short_interest": "2026-11-30",
+  "shares": "2026-12-26",
+  "etf": "2026-12-23"
+ },
+ "fetched_at_kst": "2026-12-26 12:14",
+ "notes": [],
+ "etf_funds": [
+  "SPY",
+  "DIA",
+  "XLB",
+  "XLC",
+  "XLE",
+  "XLF",
+  "XLI",
+  "XLK",
+  "XLP",
+  "XLRE",
+  "XLU",
+  "XLV",
+  "XLY",
+  "XBI",
+  "XAR",
+  "XME",
+  "KRE",
+  "XHB",
+  "XRT",
+  "XOP",
+  "XSD",
+  "XSW",
+  "KBE",
+  "KIE",
+  "XPH",
+  "XTN"
+ ],
+ "cot_markets": {
+  "13874+": "S&P 500",
+  "20974+": "NASDAQ-100",
+  "239742": "Russell 2000",
+  "12460+": "DJIA",
+  "1170E1": "VIX"
+ },
+ "units": "cot: contracts; short_interest: shares; etf flow: USD (change in shares outstanding x NAV)"
+}
